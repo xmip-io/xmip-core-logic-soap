@@ -3,7 +3,7 @@ name = "xmip-core-logic-soap"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-logic-soap"
+repository = "https://github.com/xmip-io/xmip-core-logic-soap"
 description = "SOAP logic technology: an Envelope on HTTP becomes a named operation with XML arguments, and a result or Fault becomes an Envelope again. A xmip-core-logic technology."
 publish.workspace = true
 
