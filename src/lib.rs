@@ -7,10 +7,11 @@
 //! fault inside a Fault. SOAP 1.1 and 1.2 are read alike and answered in the
 //! version they came in; a Send Location speaks the version it is built with.
 //!
-//! What a WSDL adds — the service's name for an operation, the schema of its
-//! arguments — arrives when the `wsdl` contract exists; until then the service
-//! is the operation element's namespace and the arguments are typed by the
-//! `xml-schema` contract, which every SOAP body satisfies structurally.
+//! The service is the operation element's namespace, and the arguments are
+//! typed by the `xml-schema` contract, which every SOAP body satisfies
+//! structurally. The `wsdl` contract (`xmip-core-contract-wsdl`) holds a
+//! service description sound and to its service, and this technology reads
+//! none: an operation is not yet named or its arguments typed by a WSDL.
 
 use codec::xml::tree::{Document, Node};
 use contract::ContractId;
