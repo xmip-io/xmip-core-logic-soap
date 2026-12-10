@@ -13,6 +13,8 @@
 //! service description sound and to its service, and this technology reads
 //! none: an operation is not yet named or its arguments typed by a WSDL.
 
+use std::borrow::Cow;
+
 use codec::xml::tree::{Document, Node};
 use contract::ContractId;
 use logic::{
@@ -31,6 +33,16 @@ pub enum Version {
 }
 
 impl Version {
+    const ALL: [Self; 2] = [Self::V11, Self::V12];
+
+    /// As the `soap-version` parameter names it.
+    const fn number(self) -> &'static str {
+        match self {
+            Version::V11 => "1.1",
+            Version::V12 => "1.2",
+        }
+    }
+
     const fn namespace(self) -> &'static str {
         match self {
             Version::V11 => NS_11,
@@ -56,6 +68,7 @@ impl Version {
 
 /// The SOAP technology. `version` is what a Send Location speaks and what a
 /// reply defaults to when the arrival's version is not known.
+#[derive(Debug)]
 pub struct Soap {
     version: Version,
 }
@@ -105,7 +118,7 @@ fn read_body(text: &str) -> Result<Body<'_>, LogicError> {
         .then(|| read_fault(operation, version));
     Ok(Body {
         name: operation.local().to_string(),
-        namespace: operation.namespace().unwrap_or("").to_string(),
+        namespace: operation.namespace().unwrap_or_default().to_string(),
         xml: &text[operation.range()],
         version,
         fault,
@@ -118,7 +131,10 @@ fn read_fault(fault: Node<'_>, version: Version) -> Fault {
         for step in path {
             node = node.and_then(|n| n.elements().find(|c| c.local() == *step));
         }
-        node.and_then(Node::text).unwrap_or("").trim().to_string()
+        node.and_then(Node::text)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
     };
     match version {
         Version::V11 => Fault {
@@ -162,14 +178,10 @@ fn text_of(stream: &Stream) -> Result<&str, LogicError> {
 }
 
 fn version_parameter(parameters: &[Header]) -> Option<Version> {
-    parameters
-        .iter()
-        .find(|p| p.name == "soap-version")
-        .and_then(|p| match p.value.as_str() {
-            "1.1" => Some(Version::V11),
-            "1.2" => Some(Version::V12),
-            _ => None,
-        })
+    let named = parameters.iter().find(|p| p.name == "soap-version")?;
+    Version::ALL
+        .into_iter()
+        .find(|version| version.number() == named.value)
 }
 
 impl Logic for Soap {
@@ -183,14 +195,7 @@ impl Logic for Soap {
         if body.fault.is_some() {
             return Err(LogicError::new("a Fault is an outcome, not an invocation"));
         }
-        let mut parameters = vec![Header::new(
-            "soap-version",
-            if body.version == Version::V11 {
-                "1.1"
-            } else {
-                "1.2"
-            },
-        )];
+        let mut parameters = vec![Header::new("soap-version", body.version.number())];
         if let Some(action) = arrival
             .headers
             .iter()
@@ -213,8 +218,8 @@ impl Logic for Soap {
     fn reply(&self, invocation: &Invocation, outcome: &Outcome) -> Result<Reply, LogicError> {
         let version = version_parameter(&invocation.parameters).unwrap_or(self.version);
         let (status, inner) = match outcome {
-            Outcome::Result(result) => ("200", text_of(result)?.to_string()),
-            Outcome::Fault(fault) => ("500", fault_xml(version, fault)),
+            Outcome::Result(result) => ("200", Cow::Borrowed(text_of(result)?)),
+            Outcome::Fault(fault) => ("500", Cow::Owned(fault_xml(version, fault))),
         };
         Ok(Reply {
             trailers: Vec::new(),
@@ -237,13 +242,10 @@ impl Logic for Soap {
             .iter()
             .find(|p| p.name == "target")
             .map_or("/", |p| p.value.as_str());
-        let action = format!(
-            "{}/{}",
-            invocation.operation.service, invocation.operation.name
-        );
         let mut headers = vec![Header::new("Content-Type", self.version.media_type())];
         if self.version == Version::V11 {
-            headers.push(Header::new("SOAPAction", format!("\"{action}\"")));
+            let OperationName { service, name } = &invocation.operation;
+            headers.push(Header::new("SOAPAction", format!("\"{service}/{name}\"")));
         }
         Ok(Request {
             target: target.to_string(),
@@ -287,6 +289,12 @@ mod tests {
   <soap:Body><o:PlaceOrder xmlns:o="urn:example:orders"><o:sku>X</o:sku></o:PlaceOrder></soap:Body>
 </soap:Envelope>"#;
 
+    const INVOKED: &str = "an Envelope should name its operation";
+    const REPLIED: &str = "an outcome should be written back";
+    const ANSWERED: &str = "an answer should be read";
+    const HELD: &str = "a Stream in memory should be held";
+    const XML: &str = "the body should be text";
+
     #[test]
     fn an_envelope_becomes_a_named_operation_with_its_xml() {
         let body = stream(ENVELOPE);
@@ -300,13 +308,12 @@ mod tests {
             headers: &headers,
             body: &body,
         };
-        let invocation = Soap::default().invocation(&arrival).expect("invocation");
+        let invocation = Soap::default().invocation(&arrival).expect(INVOKED);
         assert_eq!(
             invocation.operation,
             OperationName::new("urn:example:orders", "PlaceOrder")
         );
-        let arguments =
-            std::str::from_utf8(invocation.arguments.load().expect("held")).expect("xml");
+        let arguments = std::str::from_utf8(invocation.arguments.load().expect(HELD)).expect(XML);
         assert!(arguments.starts_with("<o:PlaceOrder") && arguments.ends_with("</o:PlaceOrder>"));
         assert!(
             invocation
@@ -326,14 +333,14 @@ mod tests {
             body: &body,
         };
         let soap = Soap::default();
-        let invocation = soap.invocation(&arrival).expect("invocation");
+        let invocation = soap.invocation(&arrival).expect(INVOKED);
         let result = soap
             .reply(
                 &invocation,
                 &Outcome::Result(stream("<o:Placed xmlns:o=\"urn:example:orders\"/>")),
             )
-            .expect("reply");
-        let text = std::str::from_utf8(result.body.load().expect("held")).expect("xml");
+            .expect(REPLIED);
+        let text = std::str::from_utf8(result.body.load().expect(HELD)).expect(XML);
         assert!(text.contains(NS_12) && text.contains("<o:Placed"), "{text}");
         let fault = soap
             .reply(
@@ -343,8 +350,8 @@ mod tests {
                     message: "no stock".into(),
                 }),
             )
-            .expect("reply");
-        let text = std::str::from_utf8(fault.body.load().expect("held")).expect("xml");
+            .expect(REPLIED);
+        let text = std::str::from_utf8(fault.body.load().expect(HELD)).expect(XML);
         assert!(
             text.contains("<soap:Reason>") && text.contains("no stock"),
             "{text}"
@@ -366,7 +373,9 @@ mod tests {
             parameters: vec![Header::new("target", "/orders")],
             contract: None,
         };
-        let request = soap.request(&invocation).expect("request");
+        let request = soap
+            .request(&invocation)
+            .expect("an invocation should be written as a request");
         assert_eq!(request.method, "POST");
         assert_eq!(request.target, "/orders");
         assert!(request.headers.iter().any(|h| h.name == "SOAPAction"));
@@ -378,9 +387,9 @@ mod tests {
                 "<o:Placed xmlns:o=\"urn:example:orders\">42</o:Placed>",
             )),
         };
-        match soap.outcome(&invocation, &answered).expect("outcome") {
+        match soap.outcome(&invocation, &answered).expect(ANSWERED) {
             Outcome::Result(result) => {
-                assert!(result.load().expect("held").starts_with(b"<o:Placed"));
+                assert!(result.load().expect(HELD).starts_with(b"<o:Placed"));
             }
             Outcome::Fault(fault) => panic!("unexpected fault {fault:?}"),
         }
@@ -398,7 +407,7 @@ mod tests {
                 ),
             )),
         };
-        match soap.outcome(&invocation, &refused).expect("outcome") {
+        match soap.outcome(&invocation, &refused).expect(ANSWERED) {
             Outcome::Fault(fault) => assert_eq!(
                 fault,
                 Fault {
