@@ -199,7 +199,7 @@ impl Logic for Soap {
         if let Some(action) = arrival
             .headers
             .iter()
-            .find(|h| h.name.eq_ignore_ascii_case("SOAPAction"))
+            .find(|h| h.name.eq_ignore_ascii_case(codec::header::SOAP_ACTION))
         {
             parameters.push(Header::new("soap-action", action.value.trim_matches('"')));
         }
@@ -208,7 +208,7 @@ impl Logic for Soap {
             arguments: Stream::new(
                 arrival.body.id(),
                 body.xml.as_bytes().to_vec(),
-                Some("application/xml".to_string()),
+                Some(codec::mime::XML.into()),
             ),
             parameters,
             contract: Some(ContractId("xml-schema".to_string())),
@@ -225,12 +225,12 @@ impl Logic for Soap {
             trailers: Vec::new(),
             headers: vec![
                 Header::new(":status", status),
-                Header::new("Content-Type", version.media_type()),
+                Header::new(codec::header::CONTENT_TYPE, version.media_type()),
             ],
             body: Stream::new(
                 invocation.arguments.id(),
                 envelope(version, &inner).into_bytes(),
-                Some(version.media_type().to_string()),
+                Some(version.media_type().into()),
             ),
         })
     }
@@ -242,10 +242,16 @@ impl Logic for Soap {
             .iter()
             .find(|p| p.name == "target")
             .map_or("/", |p| p.value.as_str());
-        let mut headers = vec![Header::new("Content-Type", self.version.media_type())];
+        let mut headers = vec![Header::new(
+            codec::header::CONTENT_TYPE,
+            self.version.media_type(),
+        )];
         if self.version == Version::V11 {
             let OperationName { service, name } = &invocation.operation;
-            headers.push(Header::new("SOAPAction", format!("\"{service}/{name}\"")));
+            headers.push(Header::new(
+                codec::header::SOAP_ACTION,
+                format!("\"{service}/{name}\""),
+            ));
         }
         Ok(Request {
             target: target.to_string(),
@@ -254,7 +260,7 @@ impl Logic for Soap {
             body: Stream::new(
                 invocation.arguments.id(),
                 envelope(self.version, arguments).into_bytes(),
-                Some(self.version.media_type().to_string()),
+                Some(self.version.media_type().into()),
             ),
         })
     }
@@ -266,7 +272,7 @@ impl Logic for Soap {
             None => Outcome::Result(Stream::new(
                 invocation.arguments.id(),
                 body.xml.as_bytes().to_vec(),
-                Some("application/xml".to_string()),
+                Some(codec::mime::XML.into()),
             )),
         })
     }
@@ -281,7 +287,7 @@ mod tests {
         Stream::new(
             StreamId::new(1),
             text.as_bytes().to_vec(),
-            Some("text/xml".to_string()),
+            Some(codec::mime::TEXT_XML.into()),
         )
     }
 
@@ -299,7 +305,7 @@ mod tests {
     fn an_envelope_becomes_a_named_operation_with_its_xml() {
         let body = stream(ENVELOPE);
         let headers = vec![Header::new(
-            "SOAPAction",
+            codec::header::SOAP_ACTION,
             "\"urn:example:orders/PlaceOrder\"",
         )];
         let arrival = Arrival {
@@ -378,7 +384,12 @@ mod tests {
             .expect("an invocation should be written as a request");
         assert_eq!(request.method, "POST");
         assert_eq!(request.target, "/orders");
-        assert!(request.headers.iter().any(|h| h.name == "SOAPAction"));
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|h| h.name == codec::header::SOAP_ACTION)
+        );
         let answered = Reply {
             trailers: Vec::new(),
             headers: vec![],
