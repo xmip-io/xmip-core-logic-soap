@@ -20,7 +20,7 @@ use contract::ContractId;
 use logic::{
     Arrival, Fault, Header, Invocation, Logic, LogicError, OperationName, Outcome, Reply, Request,
 };
-use stream::Stream;
+use stream::XmipStream;
 
 const NS_11: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 const NS_12: &str = "http://www.w3.org/2003/05/soap-envelope";
@@ -171,7 +171,7 @@ fn fault_xml(version: Version, fault: &Fault) -> String {
     }
 }
 
-fn text_of(stream: &Stream) -> Result<&str, LogicError> {
+fn text_of(stream: &XmipStream) -> Result<&str, LogicError> {
     stream
         .text()
         .map_err(|refused| LogicError::new(refused.to_string()))
@@ -205,7 +205,7 @@ impl Logic for Soap {
         }
         Ok(Invocation {
             operation: OperationName::new(body.namespace, body.name),
-            arguments: Stream::new(
+            arguments: XmipStream::new(
                 arrival.body.id(),
                 body.xml.as_bytes().to_vec(),
                 Some(codec::mime::XML.into()),
@@ -227,7 +227,7 @@ impl Logic for Soap {
                 Header::new(":status", status),
                 Header::new(codec::header::CONTENT_TYPE, version.media_type()),
             ],
-            body: Stream::new(
+            body: XmipStream::new(
                 invocation.arguments.id(),
                 envelope(version, &inner).into_bytes(),
                 Some(version.media_type().into()),
@@ -257,7 +257,7 @@ impl Logic for Soap {
             target: target.to_string(),
             method: "POST".to_string(),
             headers,
-            body: Stream::new(
+            body: XmipStream::new(
                 invocation.arguments.id(),
                 envelope(self.version, arguments).into_bytes(),
                 Some(self.version.media_type().into()),
@@ -269,7 +269,7 @@ impl Logic for Soap {
         let body = read_body(text_of(&reply.body)?)?;
         Ok(match body.fault {
             Some(fault) => Outcome::Fault(fault),
-            None => Outcome::Result(Stream::new(
+            None => Outcome::Result(XmipStream::new(
                 invocation.arguments.id(),
                 body.xml.as_bytes().to_vec(),
                 Some(codec::mime::XML.into()),
@@ -281,11 +281,11 @@ impl Logic for Soap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xcore::StreamId;
+    use xcore::XmipStreamId;
 
-    fn stream(text: &str) -> Stream {
-        Stream::new(
-            StreamId::new(1),
+    fn stream(text: &str) -> XmipStream {
+        XmipStream::new(
+            XmipStreamId::new(1),
             text.as_bytes().to_vec(),
             Some(codec::mime::TEXT_XML.into()),
         )
