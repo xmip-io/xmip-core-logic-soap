@@ -20,7 +20,8 @@ use contract::ContractId;
 use logic::{
     Arrival, Fault, Header, Invocation, Logic, LogicError, OperationName, Outcome, Reply, Request,
 };
-use stream::XmipStream;
+use stream::{BaseStream, XmipStream};
+use xcore::XmipStreamId;
 
 const NS_11: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 const NS_12: &str = "http://www.w3.org/2003/05/soap-envelope";
@@ -171,7 +172,7 @@ fn fault_xml(version: Version, fault: &Fault) -> String {
     }
 }
 
-fn text_of(stream: &XmipStream) -> Result<&str, LogicError> {
+fn text_of(stream: &BaseStream) -> Result<&str, LogicError> {
     stream
         .text()
         .map_err(|refused| LogicError::new(refused.to_string()))
@@ -205,10 +206,11 @@ impl Logic for Soap {
         }
         Ok(Invocation {
             operation: OperationName::new(body.namespace, body.name),
-            arguments: XmipStream::new(
-                arrival.body.id(),
-                body.xml.as_bytes().to_vec(),
-                Some(codec::mime::XML.into()),
+            arguments: XmipStream::of(
+                arrival.id,
+                None,
+                BaseStream::new(body.xml.as_bytes().to_vec(), Some(codec::mime::XML.into()))
+                    .with_context_of(arrival.body),
             ),
             parameters,
             contract: Some(ContractId("xml-schema".to_string())),
@@ -227,8 +229,7 @@ impl Logic for Soap {
                 Header::new(":status", status),
                 Header::new(codec::header::CONTENT_TYPE, version.media_type()),
             ],
-            body: XmipStream::new(
-                invocation.arguments.id(),
+            body: BaseStream::new(
                 envelope(version, &inner).into_bytes(),
                 Some(version.media_type().into()),
             ),
@@ -257,20 +258,24 @@ impl Logic for Soap {
             target: target.to_string(),
             method: "POST".to_string(),
             headers,
-            body: XmipStream::new(
-                invocation.arguments.id(),
+            body: BaseStream::new(
                 envelope(self.version, arguments).into_bytes(),
                 Some(self.version.media_type().into()),
             ),
         })
     }
 
-    fn outcome(&self, invocation: &Invocation, reply: &Reply) -> Result<Outcome, LogicError> {
+    fn outcome(
+        &self,
+        _invocation: &Invocation,
+        reply: &Reply,
+        id: XmipStreamId,
+    ) -> Result<Outcome, LogicError> {
         let body = read_body(text_of(&reply.body)?)?;
         Ok(match body.fault {
             Some(fault) => Outcome::Fault(fault),
             None => Outcome::Result(XmipStream::new(
-                invocation.arguments.id(),
+                id,
                 body.xml.as_bytes().to_vec(),
                 Some(codec::mime::XML.into()),
             )),
@@ -281,14 +286,15 @@ impl Logic for Soap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xcore::XmipStreamId;
+
+    const ID: XmipStreamId = XmipStreamId::new(1);
+
+    fn base(text: &str) -> BaseStream {
+        BaseStream::new(text.as_bytes().to_vec(), Some(codec::mime::TEXT_XML.into()))
+    }
 
     fn stream(text: &str) -> XmipStream {
-        XmipStream::new(
-            XmipStreamId::new(1),
-            text.as_bytes().to_vec(),
-            Some(codec::mime::TEXT_XML.into()),
-        )
+        XmipStream::of(ID, None, base(text))
     }
 
     const ENVELOPE: &str = r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
@@ -303,12 +309,13 @@ mod tests {
 
     #[test]
     fn an_envelope_becomes_a_named_operation_with_its_xml() {
-        let body = stream(ENVELOPE);
+        let body = base(ENVELOPE);
         let headers = vec![Header::new(
             codec::header::SOAP_ACTION,
             "\"urn:example:orders/PlaceOrder\"",
         )];
         let arrival = Arrival {
+            id: ID,
             target: "/orders",
             method: "POST",
             headers: &headers,
@@ -331,8 +338,9 @@ mod tests {
 
     #[test]
     fn a_result_and_a_fault_go_back_in_the_arrivals_version() {
-        let body = stream(ENVELOPE.replace(NS_11, NS_12).as_str());
+        let body = base(ENVELOPE.replace(NS_11, NS_12).as_str());
         let arrival = Arrival {
+            id: ID,
             target: "/",
             method: "POST",
             headers: &[],
@@ -393,12 +401,12 @@ mod tests {
         let answered = Reply {
             trailers: Vec::new(),
             headers: vec![],
-            body: stream(&envelope(
+            body: base(&envelope(
                 Version::V11,
                 "<o:Placed xmlns:o=\"urn:example:orders\">42</o:Placed>",
             )),
         };
-        match soap.outcome(&invocation, &answered).expect(ANSWERED) {
+        match soap.outcome(&invocation, &answered, ID).expect(ANSWERED) {
             Outcome::Result(result) => {
                 assert!(result.load().expect(HELD).starts_with(b"<o:Placed"));
             }
@@ -407,7 +415,7 @@ mod tests {
         let refused = Reply {
             trailers: Vec::new(),
             headers: vec![],
-            body: stream(&envelope(
+            body: base(&envelope(
                 Version::V11,
                 &fault_xml(
                     Version::V11,
@@ -418,7 +426,7 @@ mod tests {
                 ),
             )),
         };
-        match soap.outcome(&invocation, &refused).expect(ANSWERED) {
+        match soap.outcome(&invocation, &refused, ID).expect(ANSWERED) {
             Outcome::Fault(fault) => assert_eq!(
                 fault,
                 Fault {
@@ -432,8 +440,9 @@ mod tests {
 
     #[test]
     fn what_is_not_an_envelope_is_refused() {
-        let body = stream("<order/>");
+        let body = base("<order/>");
         let arrival = Arrival {
+            id: ID,
             target: "/",
             method: "POST",
             headers: &[],

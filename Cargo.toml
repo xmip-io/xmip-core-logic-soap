@@ -11,6 +11,8 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+# The identity an arrival's content or an answer's result is given.
+xcore = { workspace = true }
 # A Technology depends on its parent Capability, never the reverse
 # (repository-model.md). The Logic trait and its shapes live there.
 logic = { workspace = true }
@@ -20,9 +22,6 @@ logic = { workspace = true }
 codec = { workspace = true }
 stream = { workspace = true }
 contract = { workspace = true }
-
-[dev-dependencies]
-xcore = { workspace = true }
 
 [lints]
 workspace = true
